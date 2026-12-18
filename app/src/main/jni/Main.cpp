@@ -3,7 +3,6 @@
 #include <cstring>
 #include <pthread.h>
 #include <thread>
-#include <cstring>
 #include <string>
 #include <jni.h>
 #include <unistd.h>
@@ -17,22 +16,20 @@
 #include "Menu/Jni.hpp"
 #include "Includes/Macros.h"
 
-bool noDeath;
+// Target method dari dump.cs:
+// RVA: 0x249394C Offset: 0x248F94C VA: 0x249394C
+// public int getCastTime(Skill skill, int useSspd) { }
+constexpr const char *kCastTimeOffsetHex = "0x248F94C";
+
+bool noDeath = false;
+bool zeroCastTime = false;
+bool useCastTimePatch = false; // false = hook return 0, true = MemoryPatch MOV W0, #0; RET
 int scoreMul = 1, coinsMul = 1;
 
 struct MemPatches {
-    // let's assume we have patches for these functions for whatever game
-    // boolean get_canShoot() function
     MemoryPatch noDeath;
-    // etc...
+    MemoryPatch castTimeZero;
 } gPatches;
-
-// Do not change or translate the first text unless you know what you are doing
-// Assigning feature numbers is optional. Without it, it will automatically count for you, starting from 0
-// Assigned feature numbers can be like any numbers 1,3,200,10... instead in order 0,1,2,3,4,5...
-// ButtonLink, Category, RichTextView and RichWebView is not counted. They can't have feature number assigned
-// Toggle, ButtonOnOff and Checkbox can be switched on by default, if you add True_. Example: CheckBox_True_The Check Box
-// To learn HTML, go to this page: https://www.w3schools.com/
 
 jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
     jobjectArray ret;
@@ -42,6 +39,8 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
             OBFUSCATE("Button_Start Invcibility (30 sec duration)"),
             OBFUSCATE("SeekBar_Score multiplier_1_100"),
             OBFUSCATE("SeekBar_Coins multiplier_1_1000"),
+            OBFUSCATE("Toggle_Freeze / Zero Cast Time (getCastTime)"),
+            OBFUSCATE("ButtonOnOff_CastTime Patch Mode (OFF=Hook, ON=HexPatch)"),
             OBFUSCATE("Category_Examples"), //Not counted
             OBFUSCATE("Toggle_The toggle"),
             OBFUSCATE(
@@ -56,7 +55,7 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
             OBFUSCATE("CheckBox_The Check Box"),
             OBFUSCATE("InputValue_Input number"),
             OBFUSCATE("InputValue_1000_Input number 2"), //Max value
-			OBFUSCATE("1111_InputLValue_Input long number"),
+            OBFUSCATE("1111_InputLValue_Input long number"),
             OBFUSCATE("InputLValue_1000000000000_Input long number 2"), //Max value
             OBFUSCATE("InputText_Input text"),
             OBFUSCATE("RadioButton_Radio buttons_OFF,Mod 1,Mod 2,Mod 3"),
@@ -98,11 +97,29 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
 
 bool btnPressed = false;
 
+static void ApplyCastTimeState() {
+    if (useCastTimePatch) {
+        if (!gPatches.castTimeZero.isValid()) {
+            LOGI(OBFUSCATE("castTimeZero MemoryPatch belum valid"));
+            return;
+        }
+        if (zeroCastTime) {
+            gPatches.castTimeZero.Modify();
+        } else {
+            gPatches.castTimeZero.Restore();
+        }
+    } else if (gPatches.castTimeZero.isValid()) {
+        // Pastikan hex patch mati jika kembali ke mode hook
+        gPatches.castTimeZero.Restore();
+    }
+}
+
 void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featName, jint value, jlong Lvalue, jboolean boolean, jstring text) {
 
     switch (featNum) {
         case 0:
         {
+            noDeath = boolean;
             if (boolean)
                 gPatches.noDeath.Modify();
             else
@@ -117,6 +134,16 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
             break;
         case 3:
             coinsMul = value;
+            break;
+        case 4: // Toggle_Freeze / Zero Cast Time (getCastTime)
+            zeroCastTime = boolean;
+            ApplyCastTimeState();
+            LOGI(OBFUSCATE("Zero Cast Time: %s"), zeroCastTime ? "ON" : "OFF");
+            break;
+        case 5: // ButtonOnOff_CastTime Patch Mode
+            useCastTimePatch = boolean;
+            ApplyCastTimeState();
+            LOGI(OBFUSCATE("CastTime Mode: %s"), useCastTimePatch ? "HexPatch" : "Hook");
             break;
     }
 }
@@ -146,23 +173,28 @@ void AddCoins(void *instance, int count) {
     return old_AddCoins(instance, count * coinsMul);
 }
 
+// Referensi hook untuk: public int getCastTime(Skill skill, int useSspd)
+int (*old_getCastTime)(void *instance, void *skill, int useSspd);
+int hook_getCastTime(void *instance, void *skill, int useSspd) {
+    if (zeroCastTime && !useCastTimePatch) {
+        return 0;
+    }
+    if (old_getCastTime) {
+        return old_getCastTime(instance, skill, useSspd);
+    }
+    return 0;
+}
+
 //Target lib here
 #define targetLibName OBFUSCATE("libil2cpp.so")
 
 ElfScanner g_il2cppELF;
 
-// we will run our hacks in a new thread so our while loop doesn't block process main thread
 void *hack_thread(void *) {
     LOGI(OBFUSCATE("pthread created"));
 
-    //Check if target lib is loaded
-    /*do {
-        sleep(1);
-    } while (!isLibraryLoaded(targetLibName));*/
-
     do {
         sleep(1);
-        // getElfBaseMap can also find lib base even if it was loaded from zipped base.apk
         g_il2cppELF = ElfScanner::createWithPath(targetLibName);
     } while (!g_il2cppELF.isValid());
 
@@ -181,14 +213,15 @@ void *hack_thread(void *) {
 
     gPatches.noDeath = MemoryPatch::createWithHex(il2cppBase + str2Offset(OBFUSCATE("0x1079728")), "C0 03 5F D6");
 
-    //HOOK(targetLibName, str2Offset(OBFUSCATE("0x1079728")), Kill, old_Kill);
-
-    //PATCH(targetLibName, str2Offset("0x10709AC"), "E05F40B2 C0035FD6");
-    //HOOK(OBFUSCATE("libFileB.so"), str2Offset(OBFUSCATE("0x123456")), FunctionExample, old_FunctionExample);
-    //HOOK("libFileB.so", 4646464, FunctionExample, old_FunctionExample);
-    //HOOK_NO_ORIG("libFileC.so", str2Offset("0x123456"), FunctionExample);
-    //HOOKSYM("libFileB.so", "__SymbolNameExample", FunctionExample, old_FunctionExample);
-    //HOOKSYM_NO_ORIG("libFileB.so", "__SymbolNameExample", FunctionExample);
+    // Referensi getCastTime (Offset: 0x248F94C | RVA: 0x249394C)
+    uintptr_t castTimeOffset = str2Offset(OBFUSCATE(kCastTimeOffsetHex));
+    HOOK(targetLibName, castTimeOffset, hook_getCastTime, old_getCastTime);
+    gPatches.castTimeZero = MemoryPatch::createWithHex(
+            targetLibName,
+            castTimeOffset,
+            OBFUSCATE("00008052C0035FD6") // ARM64: MOV W0, #0 ; RET
+    );
+    LOGI(OBFUSCATE("getCastTime patch valid: %s"), gPatches.castTimeZero.isValid() ? "YES" : "NO");
 
 #elif defined(__arm__)
     //Put your code here if you want the code to be compiled for armv7 only
@@ -200,7 +233,6 @@ void *hack_thread(void *) {
 
 __attribute__((constructor))
 void lib_main() {
-    // Create a new thread so it does not block the main thread, means the game would not freeze
     pthread_t ptid;
     pthread_create(&ptid, NULL, hack_thread, NULL);
 }
