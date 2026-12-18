@@ -215,12 +215,12 @@ void *hack_thread(void *) {
 
     // Referensi getCastTime (Offset: 0x248F94C | RVA: 0x249394C)
     uintptr_t castTimeOffset = str2Offset(OBFUSCATE(kCastTimeOffsetHex));
-    HOOK(targetLibName, castTimeOffset, hook_getCastTime, old_getCastTime);
-    gPatches.castTimeZero = MemoryPatch::createWithHex(
-            targetLibName,
-            castTimeOffset,
-            OBFUSCATE("00008052C0035FD6") // ARM64: MOV W0, #0 ; RET
-    );
+HOOK(targetLibName, castTimeOffset, hook_getCastTime, old_getCastTime);
+
+gPatches.castTimeZero = MemoryPatch::createWithHex(
+        il2cppBase + castTimeOffset,
+        std::string(OBFUSCATE("00008052C0035FD6"))
+);
     LOGI(OBFUSCATE("getCastTime patch valid: %s"), gPatches.castTimeZero.isValid() ? "YES" : "NO");
 
 #elif defined(__arm__)
