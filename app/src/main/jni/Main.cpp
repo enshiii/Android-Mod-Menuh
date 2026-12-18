@@ -213,15 +213,16 @@ void *hack_thread(void *) {
 
     gPatches.noDeath = MemoryPatch::createWithHex(il2cppBase + str2Offset(OBFUSCATE("0x1079728")), "C0 03 5F D6");
 
-    // Referensi getCastTime (Offset: 0x248F94C | RVA: 0x249394C)
-    uintptr_t castTimeOffset = str2Offset(OBFUSCATE(kCastTimeOffsetHex));
+    // Di bagian hack_thread(), dalam blok #if defined(__aarch64__):
+uintptr_t castTimeOffset = str2Offset(OBFUSCATE("0x248F94C"));
 HOOK(targetLibName, castTimeOffset, hook_getCastTime, old_getCastTime);
 
 gPatches.castTimeZero = MemoryPatch::createWithHex(
         il2cppBase + castTimeOffset,
-        std::string(OBFUSCATE("00008052C0035FD6"))
+        std::string("00008052C0035FD6") // ARM64: MOV W0, #0 ; RET
 );
-    LOGI(OBFUSCATE("getCastTime patch valid: %s"), gPatches.castTimeZero.isValid() ? "YES" : "NO");
+LOGI(OBFUSCATE("getCastTime patch valid: %s"),
+     gPatches.castTimeZero.isValid() ? "YES" : "NO");
 
 #elif defined(__arm__)
     //Put your code here if you want the code to be compiled for armv7 only
